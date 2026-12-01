@@ -29,10 +29,11 @@ jobs:
           ref: 628fe8da3a8084f1f43839abb1a5d0470521a2c7
           path: upstream
           persist-credentials: false
+      - name: Update APT package index
+        run: sudo apt-get update
       - name: Install build dependencies
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             build-essential flex bison libssl-dev device-tree-compiler \
             python3 python3-pyelftools python3-setuptools \
