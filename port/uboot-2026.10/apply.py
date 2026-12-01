@@ -210,7 +210,7 @@ def verify(tree):
         'label = "bl2"; reg = <0x0 0x20000>;': "128K BL2",
         'label = "fip"; reg = <0x20000 0x3a0000>;': "OEM FIP at 0x20000",
         'label = "reserved"; reg = <0x3c0000 0x40000>;': "factory reserved",
-        'label = "ubi"; reg = <0x700000 0x7900000>;': "post-7MiB UBI",
+        'label = "ubi"; reg = <0x700000 0x0>;': "post-7MiB UBI",
     }
     for marker, desc in layout.items():
         if marker not in dts:

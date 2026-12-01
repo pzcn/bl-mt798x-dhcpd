@@ -105,6 +105,13 @@ class LegacyBootTests(unittest.TestCase):
         self.assertNotIn('0x200000', WEB)
         self.assertNotIn('0x200000', README)
 
+    def test_nand_128m_and_256m_support(self):
+        self.assertIn('label = "ubi"; reg = <0x700000 0x0>;', DTS)
+        self.assertIn('SZ_128M', WRITER)
+        self.assertIn('SZ_256M', WRITER)
+        self.assertIn('0x8000000ULL', BACKUP)
+        self.assertIn('0x10000000ULL', BACKUP)
+
     def test_read_only_backup_partitions_and_mac_format(self):
         allowlist = BACKUP.split('static const struct wma301_part allowed[] = {', 1)[1].split('};', 1)[0]
         rows = re.findall(r'\{\s*"([^"]+)"\s*,\s*0x([0-9a-fA-F]+)\s*,\s*0x([0-9a-fA-F]+)\s*\}', allowlist)

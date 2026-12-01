@@ -164,7 +164,7 @@ static int read_old_fip(struct mtd_info **retmtd, u8 *buf, u64 *bl31_off,
 	 */
 	if (!mtd->parent || mtd->size != 0x3a0000 ||
 	    mtd->offset != 0x20000 || mtd->erasesize != SZ_128K ||
-	    mtd->parent->size != SZ_128M) {
+	    (mtd->parent->size != SZ_128M && mtd->parent->size != SZ_256M)) {
 		put_mtd_device(mtd);
 		return bl33_fail(-EINVAL,
 			"BL33 update: MTD map mismatch, expected fip 0x20000 + 0x3a0000");

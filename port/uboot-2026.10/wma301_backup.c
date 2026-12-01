@@ -19,7 +19,8 @@
 #include <net/mtk_httpd.h>
 #include <failsafe/helpers.h>
 
-#define WMA301_NAND_BYTES     0x8000000ULL
+#define WMA301_NAND_128M      0x8000000ULL
+#define WMA301_NAND_256M      0x10000000ULL
 #define WMA301_ERASE_BYTES    0x20000U
 #define WMA301_BACKUP_CHUNK   (16 * 1024)
 
@@ -58,7 +59,8 @@ static struct mtd_info *wma301_backup_open(const struct wma301_part *part)
 		return NULL;
 
 	if (!mtd->parent ||
-	    mtd->parent->size != WMA301_NAND_BYTES ||
+	    (mtd->parent->size != WMA301_NAND_128M &&
+	     mtd->parent->size != WMA301_NAND_256M) ||
 	    mtd->size != part->size ||
 	    mtd->offset != part->offset ||
 	    mtd->erasesize != WMA301_ERASE_BYTES) {

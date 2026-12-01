@@ -6,7 +6,7 @@ This overlay pins [Yuzhii0718/uboot-airoha-mediatek](https://github.com/Yuzhii07
 
 ## OEM flash layout, identical to 2025
 
-128 MiB SPI NAND, erase size 128 KiB. The board DTS, Kconfig
+128 MiB or 256 MiB SPI NAND, erase size 128 KiB. The board DTS, Kconfig
 `mtdparts` defaults and runtime MTD initialization must agree:
 
 | Partition | Start | Size | Policy |
@@ -17,7 +17,7 @@ This overlay pins [Yuzhii0718/uboot-airoha-mediatek](https://github.com/Yuzhii07
 | `factory_info` | `0x400000` | 512 KiB | Read-only, MAC at +`0x1c` |
 | `art` | `0x480000` | 512 KiB | Read-only calibration |
 | `config` | `0x500000` | 2 MiB | Read-only |
-| `ubi` | `0x700000` | remainder, 121 MiB | UBI data |
+| `ubi` | `0x700000` | remainder (121 MiB on 128 MiB / 249 MiB on 256 MiB) | UBI data |
 
 The exact inherited 2025 layout string is:
 
