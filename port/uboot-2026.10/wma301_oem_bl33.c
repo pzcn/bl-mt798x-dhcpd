@@ -35,6 +35,7 @@
 #include <mtd.h>
 #include <env.h>
 #include <xz/unxz.h>
+#include <failsafe/error.h>
 #include "wma301_oem_bl33.h"
 
 #define PKG_MAGIC		"WMABL33"
@@ -87,6 +88,12 @@ static u8 *work_buf(ulong off)
 	return (u8 *)(ulong)(CONFIG_SYS_LOAD_ADDR + off);
 }
 
+static int bl33_fail(int err, const char *msg)
+{
+	printf("%s\n", msg);
+	return failsafe_error(err, "%s", msg);
+}
+
 static int check_pkg(const void *data, size_t size, const struct pkg_hdr **ret)
 {
 	const struct pkg_hdr *h = data;
@@ -97,46 +104,41 @@ static int check_pkg(const void *data, size_t size, const struct pkg_hdr **ret)
 	u8 *raw = work_buf(BUF_RAW_OFF);
 	size_t out_len = 0;
 
-	if (size < PKG_HDR_SIZE || memcmp(h->magic, PKG_MAGIC, 8)) {
-		printf("BL33 update: not a WMABL33 package (use *_BL33_UPDATE.bin)\n");
-		return -EINVAL;
-	}
-	if (h->version != 1 || h->header_size != PKG_HDR_SIZE || h->reserved) {
-		printf("BL33 update: unsupported package version\n");
-		return -EINVAL;
-	}
+	if (size < PKG_HDR_SIZE || memcmp(h->magic, PKG_MAGIC, 8))
+		return bl33_fail(-EINVAL,
+			"BL33 update: not a WMABL33 package (use *_BL33_UPDATE.bin)");
+	if (h->version != 1 || h->header_size != PKG_HDR_SIZE || h->reserved)
+		return bl33_fail(-EINVAL,
+			"BL33 update: unsupported package version");
 	if (memcmp(h->board, board_id, sizeof(h->board))) {
-		printf("BL33 update: package is for '%.32s', this board is '%s'\n",
-		       h->board, WMA301_OEM_BL33_BOARD);
-		return -EINVAL;
+		char msg[128];
+
+		snprintf(msg, sizeof(msg),
+			 "BL33 update: package is for '%.32s', this board is '%s'",
+			 h->board, WMA301_OEM_BL33_BOARD);
+		return bl33_fail(-EINVAL, msg);
 	}
 	if ((u64)h->xz_size + PKG_HDR_SIZE != size ||
 	    h->xz_size < sizeof(xz_head) || h->raw_size < 16 ||
-	    h->raw_size > MAX_BL33_RAW || h->link_addr != (u32)CONFIG_TEXT_BASE) {
-		printf("BL33 update: bad sizes or link address\n");
-		return -EINVAL;
-	}
+	    h->raw_size > MAX_BL33_RAW || h->link_addr != (u32)CONFIG_TEXT_BASE)
+		return bl33_fail(-EINVAL,
+			"BL33 update: bad sizes or link address");
 	xz = (const u8 *)data + PKG_HDR_SIZE;
-	if (memcmp(xz, xz_head, sizeof(xz_head))) {
-		printf("BL33 update: payload is not an xz stream with CRC32 check\n");
-		return -EINVAL;
-	}
+	if (memcmp(xz, xz_head, sizeof(xz_head)))
+		return bl33_fail(-EINVAL,
+			"BL33 update: payload is not an xz stream with CRC32 check");
 	sha256_csum_wd(xz, h->xz_size, sum, SZ_64K);
-	if (memcmp(sum, h->xz_sha256, sizeof(sum))) {
-		printf("BL33 update: xz sha256 mismatch (file damaged)\n");
-		return -EINVAL;
-	}
+	if (memcmp(sum, h->xz_sha256, sizeof(sum)))
+		return bl33_fail(-EINVAL,
+			"BL33 update: xz sha256 mismatch (file damaged)");
 	if (unxz(xz, h->xz_size, &out_len, raw, MAX_BL33_RAW) != UNXZ_OK ||
-	    out_len != h->raw_size) {
-		printf("BL33 update: xz decompression failed\n");
-		return -EINVAL;
-	}
+	    out_len != h->raw_size)
+		return bl33_fail(-EINVAL, "BL33 update: xz decompression failed");
 	sha256_csum_wd(raw, out_len, sum, SZ_64K);
 	if (memcmp(sum, h->raw_sha256, sizeof(sum)) ||
-	    *(u64 *)(raw + 8) != (u64)CONFIG_TEXT_BASE) {
-		printf("BL33 update: decompressed U-Boot check failed\n");
-		return -EINVAL;
-	}
+	    *(u64 *)(raw + 8) != (u64)CONFIG_TEXT_BASE)
+		return bl33_fail(-EINVAL,
+			"BL33 update: decompressed U-Boot check failed");
 	*ret = h;
 	return 0;
 }
@@ -153,10 +155,9 @@ static int read_old_fip(struct mtd_info **retmtd, u8 *buf, u64 *bl31_off,
 
 	mtd_probe_devices();
 	mtd = get_mtd_device_nm(FIP_PART_NAME);
-	if (IS_ERR_OR_NULL(mtd)) {
-		printf("BL33 update: partition '%s' not found\n", FIP_PART_NAME);
-		return -ENODEV;
-	}
+	if (IS_ERR_OR_NULL(mtd))
+		return bl33_fail(-ENODEV,
+			"BL33 update: partition 'fip' not found");
 	/*
 	 * OEM WMA301 FIP begins at physical 0x20000 and has size 0x3a0000.
 	 * Refuse any unexpected MTD geometry without erasing anything.
@@ -164,20 +165,22 @@ static int read_old_fip(struct mtd_info **retmtd, u8 *buf, u64 *bl31_off,
 	if (!mtd->parent || mtd->size != 0x3a0000 ||
 	    mtd->offset != 0x20000 || mtd->erasesize != SZ_128K ||
 	    mtd->parent->size != SZ_128M) {
-		printf("BL33 update: MTD map mismatch, expected fip 0x20000 + 0x3a0000\n");
 		put_mtd_device(mtd);
-		return -EINVAL;
+		return bl33_fail(-EINVAL,
+			"BL33 update: MTD map mismatch, expected fip 0x20000 + 0x3a0000");
 	}
 	ret = mtd_read(mtd, 0, mtd->size, &retlen, buf);
 	if ((ret && !mtd_is_bitflip(ret)) || retlen != mtd->size) {
-		printf("BL33 update: failed to read FIP (%d)\n", ret);
+		char msg[64];
+
 		put_mtd_device(mtd);
-		return -EIO;
+		snprintf(msg, sizeof(msg),
+			 "BL33 update: failed to read FIP (%d)", ret);
+		return bl33_fail(-EIO, msg);
 	}
 	if (*(u32 *)buf != FIP_TOC_NAME) {
-		printf("BL33 update: no FIP TOC on flash\n");
 		put_mtd_device(mtd);
-		return -EINVAL;
+		return bl33_fail(-EINVAL, "BL33 update: no FIP TOC on flash");
 	}
 	for (i = 0; i < 8; i++) {
 		e = (const void *)(buf + 16 + i * sizeof(*e));
@@ -185,7 +188,8 @@ static int read_old_fip(struct mtd_info **retmtd, u8 *buf, u64 *bl31_off,
 			break;
 		if (e->offset > mtd->size || e->size > mtd->size - e->offset) {
 			put_mtd_device(mtd);
-			return -EINVAL;
+			return bl33_fail(-EINVAL,
+				"BL33 update: invalid FIP TOC entry");
 		}
 		if (!memcmp(e->uuid, uuid_bl31, 16)) {
 			*bl31_off = e->offset;
@@ -194,9 +198,9 @@ static int read_old_fip(struct mtd_info **retmtd, u8 *buf, u64 *bl31_off,
 		} else if (!memcmp(e->uuid, uuid_bl33, 16)) {
 			n33++;
 		} else {
-			printf("BL33 update: FIP has an unexpected entry, refusing\n");
 			put_mtd_device(mtd);
-			return -EINVAL;
+			return bl33_fail(-EINVAL,
+				"BL33 update: FIP has an unexpected entry, refusing");
 		}
 		end = max(end, e->offset + e->size);
 	}
@@ -206,9 +210,9 @@ static int read_old_fip(struct mtd_info **retmtd, u8 *buf, u64 *bl31_off,
 		   uuid_bl31, 16) ||
 	    memcmp(((const struct toc_entry_raw *)(buf + 16))[1].uuid,
 		   uuid_bl33, 16)) {
-		printf("BL33 update: FIP is not the expected BL31+BL33 layout\n");
 		put_mtd_device(mtd);
-		return -EINVAL;
+		return bl33_fail(-EINVAL,
+			"BL33 update: FIP is not the expected BL31+BL33 layout");
 	}
 	*used = end;
 	*retmtd = mtd;
@@ -275,12 +279,11 @@ int wma301_oem_bl33_validate(const void *data, size_t size)
 	if (ret)
 		return ret;
 	if (used > MAX_OEM_FIP_WRITABLE)
-		printf("BL33 update: stock-size FIP exceeds three blocks; use Toolbox/TTL for first installation\n");
-	if (FIP_TOC_START + bl31_size + h->xz_size > MAX_OEM_FIP_WRITABLE ||
-	    used > MAX_OEM_FIP_WRITABLE) {
-		printf("BL33 update: new FIP does not fit the '%s' partition\n", FIP_PART_NAME);
-		ret = -E2BIG;
-	}
+		ret = bl33_fail(-E2BIG,
+			"BL33 update: stock-size FIP exceeds three blocks; use Toolbox/TTL for first installation");
+	else if (FIP_TOC_START + bl31_size + h->xz_size > MAX_OEM_FIP_WRITABLE)
+		ret = bl33_fail(-E2BIG,
+			"BL33 update: new FIP does not fit the 'fip' three-block window");
 	put_mtd_device(mtd);
 	return ret;
 }
@@ -304,18 +307,22 @@ int wma301_oem_bl33_write(const void *data, size_t size)
 	master = mtd->parent;
 	base = mtd->offset;
 
-	if (used > MAX_OEM_FIP_WRITABLE)
-		printf("BL33 update: stock-size FIP exceeds three blocks; use Toolbox/TTL for first installation\n");
-	if (FIP_TOC_START + bl31_size + h->xz_size > MAX_OEM_FIP_WRITABLE ||
-	    used > MAX_OEM_FIP_WRITABLE) {
-		ret = -E2BIG;
+	if (used > MAX_OEM_FIP_WRITABLE) {
+		ret = bl33_fail(-E2BIG,
+			"BL33 update: stock-size FIP exceeds three blocks; use Toolbox/TTL for first installation");
+		goto out;
+	}
+	if (FIP_TOC_START + bl31_size + h->xz_size > MAX_OEM_FIP_WRITABLE) {
+		ret = bl33_fail(-E2BIG,
+			"BL33 update: new FIP does not fit the 'fip' three-block window");
 		goto out;
 	}
 	new_len = build_new_fip(old, bl31_size, (const u8 *)data + PKG_HDR_SIZE,
 				h->xz_size, new);
 	len = ALIGN(max((u64)new_len, used), mtd->erasesize);
 	if (len > MAX_OEM_FIP_WRITABLE) {
-		ret = -E2BIG;
+		ret = bl33_fail(-E2BIG,
+			"BL33 update: aligned FIP exceeds three-block window");
 		goto out;
 	}
 	memset(new + new_len, 0xff, len - new_len);
@@ -326,8 +333,12 @@ int wma301_oem_bl33_write(const void *data, size_t size)
 	}
 	for (off = 0; off < len; off += mtd->erasesize) {
 		if (mtd_block_isbad(master, base + off)) {
-			printf("BL33 update: bad block at 0x%llx, refusing\n", base + off);
-			ret = -EIO;
+			char msg[80];
+
+			snprintf(msg, sizeof(msg),
+				 "BL33 update: bad block at 0x%llx, refusing",
+				 base + off);
+			ret = bl33_fail(-EIO, msg);
 			goto out;
 		}
 	}
@@ -344,13 +355,12 @@ int wma301_oem_bl33_write(const void *data, size_t size)
 	}
 
 	printf("BL33 update: write failed (%d), restoring the previous FIP\n", ret);
-	if (!program(master, base, old, len, rdb)) {
-		printf("BL33 update: previous FIP restored and verified\n");
-		ret = -EIO;
-	} else {
-		printf("BL33 update: RESTORE FAILED - do not power off; TTL rescue needed\n");
-		ret = -EIO;
-	}
+	if (!program(master, base, old, len, rdb))
+		ret = bl33_fail(-EIO,
+			"BL33 update: write failed; previous FIP restored and verified");
+	else
+		ret = bl33_fail(-EIO,
+			"BL33 update: RESTORE FAILED - do not power off; TTL rescue needed");
 out:
 	put_mtd_device(mtd);
 	return ret;

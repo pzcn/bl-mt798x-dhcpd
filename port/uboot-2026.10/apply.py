@@ -57,6 +57,9 @@ def install(tree):
         "\t\tint wma301_ret = wma301_ubi_env_guard();\n"
         "\t\tif (wma301_ret)\n"
         "\t\t\treturn wma301_ret;\n"
+        "\t\twma301_ret = wma301_ubi_prune_legacy();\n"
+        "\t\tif (wma301_ret)\n"
+        "\t\t\treturn wma301_ret;\n"
         "\t}\n"
     ))
     # Upstream enables MTK_FAILSAFE_VERIFY_WRITE by default, and its
@@ -278,6 +281,8 @@ def verify(tree):
         raise RuntimeError("Missing WMA301 Web write policy")
     if s.count("wma301_ubi_env_guard()") != 2:
         raise RuntimeError("Firmware writes must check ubootenv/ubootenv2 first")
+    if s.count("wma301_ubi_prune_legacy()") != 1:
+        raise RuntimeError("Legacy OEM volume 0 cleanup must run only on firmware write")
     ui = tree / "failsafe/embedded/fsdata-wma301"
     if not (ui / "main.js").is_file() or not (ui / "favicon.svg").is_file():
         raise RuntimeError("WMA301 V4 UI files not installed")
@@ -317,6 +322,8 @@ def verify(tree):
     for marker in ('"/wma301/health"', '"/wma301/fitinfo"', '"/wma301/fitcheck"',
                    '"/wma301/reset-config"', 'strcmp(confirm->data, "RESET")',
                    'ubi_find_volume("ubootenv")', 'ubi_find_volume("ubootenv2")',
+                   'wma301_ubi_prune_legacy', 'ubi_find_volume("0")',
+                   'vol->vol_id != 0', '"ubi remove 0"',
                    'fit_all_image_verify(fit)'):
         if marker not in tools:
             raise RuntimeError("WMA301 tools module incomplete: " + marker)

@@ -15,6 +15,8 @@ const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
 const human = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + " MiB" :
 	n >= 1024 ? (n / 1024).toFixed(0) + " KiB" : n + " B";
 const macText = () => String((S.sys && S.sys.mac) || "").toUpperCase();
+const legacyVol = (h) => h && h.ubi && Array.isArray(h.ubi.volumes)
+	? h.ubi.volumes.find((v) => v.id === 0 && v.name === "0") : null;
 
 const ROUTES = [
 	{ id: "firmware", title: "固件" },
@@ -64,12 +66,6 @@ function parseFailure(text) {
 async function lastError() {
 	try { return await get("/last-error", true); } catch (e) { return { code: 0, error: "" }; }
 }
-
-/* ------------------------------------------------- local flags --------- */
-/* Browser storage is a convenience only; it may be missing or throw. */
-function flagGet(k) { try { return localStorage.getItem("wma301_" + k); } catch (e) { return null; } }
-function flagSet(k, v) { try { localStorage.setItem("wma301_" + k, v); } catch (e) { /* ignore */ } }
-const backupKey = () => "art_" + (macText().replace(/:/g, "") || "unknown");
 
 /* --------------------------------------------------------- sha-256 ----- */
 /* crypto.subtle is unavailable on plain http://192.168.1.1, so hash in JS. */
@@ -122,16 +118,27 @@ function modal(html) { $("modal_box").innerHTML = html; $("modal").classList.add
 function closeModal() { $("modal").classList.remove("on"); }
 function confirmBox(title, body, okText, danger, word) {
 	return new Promise((resolve) => {
+		const done = (ok) => {
+			document.removeEventListener("keydown", onKey);
+			closeModal();
+			resolve(ok);
+		};
+		const onKey = (ev) => {
+			if (ev.key === "Escape") { ev.preventDefault(); done(false); }
+			else if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); $("cf_ok").click(); }
+		};
 		modal(`<h3>${esc(title)}</h3><div>${body}</div>` +
 			(word ? `<p>请输入 <b>${esc(word)}</b> 确认：</p><input type="text" id="cf_word">` : "") +
 			`<div class="row" style="justify-content:flex-end">
 			<button class="btn" id="cf_no">取消</button>
 			<button class="btn ${danger ? "dng" : "pri"}" id="cf_ok">${esc(okText)}</button></div>`);
-		$("cf_no").onclick = () => { closeModal(); resolve(false); };
+		document.addEventListener("keydown", onKey);
+		$("cf_no").onclick = () => done(false);
 		$("cf_ok").onclick = () => {
 			if (word && $("cf_word").value.trim() !== word) { $("cf_word").focus(); return; }
-			closeModal(); resolve(true);
+			done(true);
 		};
+		($("cf_word") || $("cf_ok")).focus();
 	});
 }
 function errorHtml(title, info) {
@@ -150,7 +157,12 @@ async function boot() {
 	$("top_ver").title = S.ver;
 	renderFoot();
 	window.addEventListener("hashchange", route);
-	$("modal").addEventListener("click", (ev) => { if (ev.target.id === "modal" && !S.busy) closeModal(); });
+	window.addEventListener("beforeunload", (ev) => {
+		if (S.busy) { ev.preventDefault(); ev.returnValue = ""; }
+	});
+	$("modal").addEventListener("click", (ev) => {
+		if (ev.target.id === "modal" && !S.busy && $("cf_no")) $("cf_no").click();
+	});
 	route();
 }
 function renderNav() {
@@ -161,7 +173,7 @@ function renderFoot() {
 	$("foot").innerHTML =
 		`<div class="mono">${esc(S.ver)}</div>
 		<div>底层：<a href="https://github.com/Yuzhii0718/uboot-airoha-mediatek" target="_blank" rel="noopener">Yuzhii0718/uboot-airoha-mediatek</a>
-		（MediaTek U-Boot）· WMA301 适配与界面：<a href="https://github.com/pzcn/bl-mt798x-dhcpd/tree/feat/wma301-uboot-2026.10" target="_blank" rel="noopener">pzcn/bl-mt798x-dhcpd</a>
+		· 适配：<a href="https://github.com/pzcn/bl-mt798x-dhcpd/tree/feat/wma301-uboot-2026.10" target="_blank" rel="noopener">pzcn/bl-mt798x-dhcpd</a>
 		· GPL-2.0</div>`;
 }
 function route() {
@@ -181,13 +193,27 @@ function sniff(buf) {
 	const s = (o, n) => String.fromCharCode.apply(null, b.slice(o, o + n));
 	if (b[0] === 0xd0 && b[1] === 0x0d && b[2] === 0xfe && b[3] === 0xed) return "FIT 镜像（.itb）";
 	if (s(257, 5) === "ustar") return "sysupgrade 包（tar）";
-	if (s(0, 7) === "WMABL33") return "WMA301 BL33 更新包";
+	if (s(0, 7) === "WMABL33" && b[7] === 0) return "WMA301 BL33 更新包";
 	if (b[0] === 0xfd && s(1, 4) === "7zXZ") return "xz 压缩数据";
+	return "";
+}
+function checkWmabl33Header(hdr, fileSize) {
+	if (hdr.length < 128) return "文件小于 128 字节";
+	const dv = new DataView(hdr.buffer, hdr.byteOffset, hdr.byteLength);
+	if (dv.getUint32(8, true) !== 1 || dv.getUint32(12, true) !== 128 || dv.getUint32(124, true) !== 0)
+		return "不支持的 WMABL33 版本";
+	let board = "";
+	for (let i = 16; i < 48 && hdr[i]; i++) board += String.fromCharCode(hdr[i]);
+	if (board !== "tplink,wma301-v2")
+		return "适用机型不匹配：" + (board || "未知") + "（本机为 tplink,wma301-v2）";
+	const xzLen = dv.getUint32(48, true);
+	if (!xzLen || 128 + xzLen !== fileSize)
+		return "文件长度与包头不符，可能损坏或不完整";
 	return "";
 }
 function dropZone(id, accept, hint) {
 	return `<label class="drop" id="${id}_drop"><input type="file" id="${id}_file" accept="${accept}">
-		<b>点击选择文件，或把文件拖到这里</b><span class="sub">${hint}</span></label>`;
+		<b>点击选择文件，或拖入此处</b><span class="sub">${hint}</span></label>`;
 }
 function bindDrop(id, onFile) {
 	const d = $(id + "_drop"), f = $(id + "_file");
@@ -196,28 +222,28 @@ function bindDrop(id, onFile) {
 	d.ondragleave = () => d.classList.remove("over");
 	d.ondrop = (e) => { e.preventDefault(); d.classList.remove("over"); if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); };
 }
-function steps(cur) {
-	return `<div class="steps">${["选择文件", "上传校验", "执行", "完成"].map((t, i) =>
-		`<span class="${i < cur ? "done" : i === cur ? "on" : ""}">${i < cur ? "✓ " : ""}${t}</span>`).join("")}</div>`;
-}
 
 const KIND = {
 	firmware: { title: "固件", go: "开始刷入",
-		msg: "将写入 UBI 中的 <b>fit</b> 卷，并重建 <b>rootfs_data</b>（系统配置会被清空）。" +
-			"bl2、fip、factory_info、art 和 ubootenv/ubootenv2 不会被修改。" },
-	initramfs: { title: "内存启动镜像", go: "启动", msg: "将从内存启动镜像，不修改 flash。" },
-	fip: { title: "U-Boot 更新包", go: "开始更新", msg: "将更新 FIP 中的 BL33，保留原厂 BL2/BL31。" },
+		msg: () => "将写入 <b>fit</b> 卷并重置 <b>rootfs_data</b>，其余分区不变。" +
+			(legacyVol(S.health) ? "同时回收原厂遗留卷 <b>0</b>。" : "") },
+	initramfs: { title: "内存启动镜像", go: "启动", msg: () => "仅在内存运行，不写入 Flash。" },
+	fip: { title: "U-Boot 更新包", go: "开始更新", msg: () => "将更新 BL33，保留原厂 BL2/BL31。" },
 };
 
 async function precheck(file, kind, area) {
 	if (!KIND[kind]) { area.innerHTML = errorHtml("不支持该操作", null); return; }
 	const type = sniff(await file.slice(0, 512).arrayBuffer());
 	const bad = (title, hint) => {
-		area.innerHTML = steps(0) + errorHtml(title, { error: hint }) +
+		area.innerHTML = errorHtml(title, { error: hint }) +
 			`<div class="row"><button class="btn" onclick="route()">重新选择</button></div>`;
 	};
-	if (kind === "fip" && type !== "WMA301 BL33 更新包")
-		return bad("这不是 WMABL33 更新包", "请选择 WMA301_BL33_UPDATE.bin");
+	if (kind === "fip") {
+		if (type !== "WMA301 BL33 更新包")
+			return bad("这不是 WMABL33 更新包", "请选择 WMA301_BL33_UPDATE.bin");
+		const err = checkWmabl33Header(new Uint8Array(await file.slice(0, 128).arrayBuffer()), file.size);
+		if (err) return bad("BL33 更新包无效", err);
+	}
 	if (kind === "firmware" && type !== "FIT 镜像（.itb）")
 		return bad("这不是 sysupgrade.itb", (type ? "这是 " + type + "。" : "") + "请选择 *-squashfs-sysupgrade.itb");
 	runUpload(kind, file, area);
@@ -227,7 +253,7 @@ async function runUpload(kind, file, area) {
 	const k = KIND[kind];
 	S.busy = true;
 	try {
-		area.innerHTML = steps(1) + `<div><b>${esc(file.name)}</b> · ${human(file.size)}</div>
+		area.innerHTML = `<div><b>${esc(file.name)}</b> · ${human(file.size)}</div>
 			<div class="bar"><i id="up_bar"></i></div><div class="sub" id="up_txt">正在上传…</div>`;
 		const resp = await uploadXhr(kind, file, (p) => {
 			$("up_bar").style.width = (p * 100).toFixed(0) + "%";
@@ -235,40 +261,42 @@ async function runUpload(kind, file, area) {
 		});
 		if (resp.split("\n")[0].trim() === "fail") {
 			S.busy = false;
-			area.innerHTML = steps(1) + errorHtml("校验未通过，没有写入任何内容", parseFailure(resp)) +
+			area.innerHTML = errorHtml("校验未通过，未写入任何内容", parseFailure(resp)) +
 				`<div class="row"><button class="btn" onclick="route()">重新选择</button></div>`;
 			return;
 		}
 		const parts = resp.trim().split(" ");
-		area.innerHTML = steps(1) + `<div class="note ok">上传完成，校验通过。</div>
+		area.innerHTML = `<div class="note ok">校验通过。</div>
 			<div class="kv"><div>文件</div><div>${esc(file.name)}</div><div>大小</div><div>${human(+parts[0] || file.size)}</div>
 			<div>MD5</div><div class="mono">${esc(parts[1] || "")}</div></div>
-			<div class="note">${k.msg}</div>
+			<div class="note">${k.msg()}</div>
 			<div class="row"><button class="btn" id="up_cancel">取消</button>
 			<button class="btn big pri" id="up_go">${k.go}</button></div>`;
 		const go = await new Promise((res) => { $("up_go").onclick = () => res(true); $("up_cancel").onclick = () => res(false); });
 		if (!go) { S.busy = false; route(); return; }
-		area.innerHTML = steps(2) + `<h3>${kind === "initramfs" ? "正在准备启动…" : "正在写入" + k.title + "…"}</h3>
+		area.innerHTML = `<h3>${kind === "initramfs" ? "正在启动…" : "正在写入" + k.title + "…"}</h3>
 			<div class="bar indet"><i></i></div>` +
-			(kind === "initramfs" ? "" : `<div class="note warn"><b>写入期间请勿断电</b>，也不要关闭本页面。完成后会自动读回校验。</div>`);
+			(kind === "initramfs" ? "" : `<div class="note warn"><b>写入期间请勿断电</b>或关闭页面。</div>`);
 		const result = await get("/result");
 		if (result.split("\n")[0].trim() !== "success") {
 			const info = parseFailure(result);
 			const le = (!info.error && !info.code) ? await lastError() : info;
 			S.busy = false;
-			area.innerHTML = steps(2) + errorHtml("写入失败", le) +
+			area.innerHTML = errorHtml("写入失败", le) +
 				`<div class="row"><button class="btn" onclick="route()">返回</button></div>`;
 			return;
 		}
 		S.busy = false;
 		if (kind === "initramfs") {
-			area.innerHTML = steps(4) + `<div class="note ok"><b>正在从内存启动。</b>约 1 分钟后系统就绪，
-				通常可以访问 <a href="http://192.168.1.1/">http://192.168.1.1/</a>（以镜像的默认设置为准）。flash 未被修改，断电后会回到原系统或恢复模式。</div>`;
+			area.innerHTML = `<div class="note ok"><b>已从内存启动。</b>约 1 分钟后可访问
+				<a href="http://192.168.1.1/">http://192.168.1.1/</a>，断电后恢复原状。</div>`;
 			return;
 		}
-		area.innerHTML = steps(4) + `<div class="note ok"><b>${k.title}写入成功，读回校验通过。</b></div>
-			<div class="row">${kind === "firmware" ? `<button class="btn big pri" onclick="doBoot('boot')">启动系统</button>` : ""}
-			<button class="btn ${kind === "firmware" ? "" : "big pri"}" onclick="doBoot('reboot')">重启</button></div>`;
+		area.innerHTML = `<div class="note ok"><b>${k.title}写入成功，读回校验通过。</b></div>
+			<div class="row">${kind === "firmware"
+				? `<button class="btn big pri" onclick="doBoot('boot')">启动系统</button>`
+				: `<button class="btn big pri" onclick="doBoot('failsafe')">重启并回到恢复模式</button>`}
+			<button class="btn" onclick="doBoot('reboot')">重启</button></div>`;
 	} catch (e) {
 		S.busy = false;
 		area.innerHTML = errorHtml("操作中断：" + e.message, null) +
@@ -281,14 +309,14 @@ async function doBoot(mode) {
 	const texts = { reboot: "正在重启…", failsafe: "正在重启并回到恢复模式…", boot: "正在启动系统…" };
 	try { await get(urls[mode]); } catch (e) { /* device may already be going down */ }
 	view(`<div class="card"><h2>${texts[mode]}</h2><div class="bar indet"><i></i></div>
-		<p class="sub" id="wait_txt">${mode === "failsafe" ? "恢复模式重新可用后会自动刷新本页。" :
-		"系统启动需要一点时间；之后请访问系统自己的管理地址。"}</p></div>`);
+		<p class="sub" id="wait_txt">${mode === "failsafe" ? "恢复模式就绪后将自动刷新。" :
+		"系统启动后请访问系统管理地址。"}</p></div>`);
 	if (mode === "failsafe") {
 		const t0 = Date.now();
 		const poll = async () => {
 			if (await exists("/version")) { location.href = "/"; return; }
 			if (Date.now() - t0 < 120000) setTimeout(poll, 2000);
-			else $("wait_txt").textContent = "超时：请确认设备已重启，并手动刷新页面。";
+			else $("wait_txt").textContent = "等待超时，请手动刷新页面。";
 		};
 		setTimeout(poll, 4000);
 	}
@@ -318,24 +346,43 @@ function healthSummary(h) {
 	return `<span class="chip ${spare}">备用块 ${u.spare_pebs}</span> 坏块 ${h.chip_bad_blocks >= 0 ? h.chip_bad_blocks : "?"}
 		<div class="hint">最大擦写 ${u.max_ec} · 平均 ${u.mean_ec}${u.corr_pebs ? " · 待修复 " + u.corr_pebs : ""}</div>`;
 }
+function rootfsSummary(h) {
+	if (!h) return "正在读取…";
+	if (!h.ubi) return `<span class="chip err">UBI 未挂载</span>`;
+	const rf = (h.ubi.volumes || []).find((v) => v.name === "rootfs_data");
+	const leg = legacyVol(h);
+	return `${rf ? human(rf.size) : '<span class="chip warn">未创建</span>'}` +
+		(leg ? `<div class="hint">可回收 ${human(leg.size)}</div>` : "");
+}
+function legacyNoticeHtml(h) {
+	const leg = legacyVol(h);
+	return leg ? `<div class="note">检测到原厂遗留卷 <b>0</b>（${human(leg.size)}），刷入固件或<a href="#system">清除系统配置</a>时会自动回收。</div>` : "";
+}
+function ubiVolumesHtml(h) {
+	if (!h) return "正在读取…";
+	if (!h.ubi) return '<span class="chip err">UBI 未挂载</span>';
+	const vols = h.ubi.volumes || [];
+	if (!vols.length) return '<span class="sub">无卷信息</span>';
+	return `<table><thead><tr><th>ID</th><th>卷名</th><th class="r">大小</th></tr></thead><tbody>` +
+		vols.map((v) => `<tr><td class="mono">${v.id}</td><td class="mono">${esc(v.name)} ` +
+			(v.id === 0 && v.name === "0" ? '<span class="chip warn">遗留，刷机或重置时回收</span>' : "") +
+			`</td><td class="r">${human(v.size)}</td></tr>`).join("") + `</tbody></table>`;
+}
 
 VIEWS.firmware = () => {
-	const sys = S.sys || {};
-	const banner = flagGet(backupKey()) ? "" :
-		`<div class="note warn"><b>还没有备份过本机的无线校准数据（art）。</b>它丢失后无法恢复，建议先 <a href="#backup">备份全部分区</a>。</div>`;
-	view(`${banner}<div class="grid">
-		<div class="stat"><div class="k">设备</div><div class="v">${esc((sys.board && sys.board.model) || "WMA301 V2")}</div></div>
+	view(`<div class="grid">
 		<div class="stat"><div class="k">U-Boot</div><div class="v">${esc((S.ver.match(/U-Boot \S+/) || ["2026.10"])[0])}</div></div>
-		<div class="stat"><div class="k">MAC</div><div class="v mono">${esc(macText() || "—")}</div></div>
+		<div class="stat"><div class="k">MAC</div><div class="v mono">${esc(macText() || "—")}<div class="hint mono">192.168.1.1</div></div></div>
+		<div class="stat"><div class="k">可写空间</div><div class="v" id="st_rootfs">${rootfsSummary(S.health)}</div></div>
 		<div class="stat"><div class="k">NAND</div><div class="v" id="st_health">${healthSummary(S.health)}</div></div>
 		</div>
 		<div class="card" style="margin-top:16px"><h2>已安装固件</h2>
 		<div id="st_fit">${fitSummary(S.fit)}</div>
 		<div class="row"><button class="btn" id="b_check">完整性检查</button><span class="sub" id="chk_txt" style="margin:0"></span></div></div>
 		<div class="card"><h2>刷入固件</h2>
-		<p class="sub">上传 ImmortalWrt 的 <span class="mono">*-squashfs-sysupgrade.itb</span>。U-Boot 会校验 FIT 结构和适用机型（tplink,wma301-v2），写入后整卷读回比对。</p>
-		<div id="fw_area">${steps(0)}${dropZone("fw", ".itb", "仅支持 *-sysupgrade.itb")}</div>
-		<div class="row"><a class="btn" href="#initramfs">改为内存启动</a><a class="btn" href="#uboot">更新 U-Boot</a></div></div>`);
+		<p class="sub">刷写 <span class="mono">*-squashfs-sysupgrade.itb</span>（会清空系统配置）。</p>
+		<div id="st_leg">${legacyNoticeHtml(S.health)}</div>
+		<div id="fw_area">${dropZone("fw", ".itb", "仅支持 *-sysupgrade.itb")}</div></div>`);
 	bindDrop("fw", (f) => precheck(f, "firmware", $("fw_area")));
 	$("b_check").onclick = fitCheck;
 	refreshStatus();
@@ -344,21 +391,26 @@ VIEWS.firmware = () => {
 async function refreshStatus() {
 	try { S.health = await get("/wma301/health", true); } catch (e) { S.health = null; }
 	try { S.fit = await get("/wma301/fitinfo", true); } catch (e) { S.fit = { present: true, error: "读取失败" }; }
-	if (S.route !== "firmware") return;
-	if ($("st_health")) $("st_health").innerHTML = healthSummary(S.health);
-	if ($("st_fit")) $("st_fit").innerHTML = fitSummary(S.fit);
+	if (S.route === "firmware") {
+		if ($("st_rootfs")) $("st_rootfs").innerHTML = rootfsSummary(S.health);
+		if ($("st_health")) $("st_health").innerHTML = healthSummary(S.health);
+		if ($("st_fit")) $("st_fit").innerHTML = fitSummary(S.fit);
+		if ($("st_leg")) $("st_leg").innerHTML = legacyNoticeHtml(S.health);
+	} else if (S.route === "system" && $("sys_ubi")) {
+		$("sys_ubi").innerHTML = ubiVolumesHtml(S.health);
+	}
 }
 
 async function fitCheck() {
 	const btn = $("b_check"), txt = $("chk_txt");
 	btn.disabled = true; S.busy = true;
-	txt.textContent = "正在读取整个 fit 卷并校验哈希，约需 10 秒…";
+	txt.textContent = "正在校验…";
 	try {
 		const r = await post("/wma301/fitcheck", {}, true);
 		const stage = { read: "NAND 读取出错", format: "不是有效的 FIT", hash: "哈希不匹配", size: "卷过大" };
 		txt.innerHTML = !r.present ? '<span class="chip warn">没有已安装的固件</span>' :
-			r.ok ? `<span class="chip ok">完整</span> 已读取 ${human(r.bytes)}，所有镜像哈希正确` :
-			`<span class="chip err">${esc(stage[r.stage] || "失败")}</span> ${esc(r.error || "")}，建议重新刷入固件`;
+			r.ok ? `<span class="chip ok">完整</span> 已校验 ${human(r.bytes)}` :
+			`<span class="chip err">${esc(stage[r.stage] || "失败")}</span> ${esc(r.error || "")}，建议重刷固件`;
 	} catch (e) {
 		txt.textContent = "检查失败：" + e.message;
 	}
@@ -367,26 +419,25 @@ async function fitCheck() {
 
 VIEWS.initramfs = () => {
 	view(`<div class="card"><h2>内存启动</h2>
-		<p class="sub">上传 initramfs / recovery 镜像（例如 <span class="mono">*-initramfs-recovery.itb</span>），
-		设备直接从内存运行它，<b>不写 flash</b>。适合测试新固件或救急。</p>
-		<div id="ir_area">${steps(0)}${dropZone("ir", ".itb,.bin", "通常是 *-initramfs-recovery.itb")}</div></div>`);
+		<p class="sub">从内存临时运行镜像，不写入 Flash。</p>
+		<div id="ir_area">${dropZone("ir", ".itb,.bin", "通常是 *-initramfs-recovery.itb")}</div></div>`);
 	bindDrop("ir", (f) => precheck(f, "initramfs", $("ir_area")));
 };
 
 VIEWS.uboot = () => {
 	view(`<div class="card"><h2>U-Boot 更新</h2>
-		<p class="sub">上传 <span class="mono">WMA301_BL33_UPDATE.bin</span>，自动校验板型、SHA-256、加载地址和 FIP 布局，只更新 BL33，保留原厂 BL2/BL31。</p>
-		<div class="note">仅适用于已刷入自定义 U-Boot 的设备；原厂设备首次安装请使用工具箱或 TTL。</div>
-		<div id="ub_area">${steps(0)}${dropZone("ub", ".bin", "仅支持 WMA301_BL33_UPDATE.bin")}</div>
-		<p class="sub" style="margin-top:12px">当前：<span class="mono">${esc(S.ver)}</span></p></div>`);
+		<p class="sub">上传 <span class="mono">WMA301_BL33_UPDATE.bin</span> 更新 BL33（保留原厂 BL2/BL31，仅限已改造设备）。</p>
+		<div id="ub_area">${dropZone("ub", ".bin", "仅支持 WMA301_BL33_UPDATE.bin")}</div></div>`);
 	bindDrop("ub", (file) => precheck(file, "fip", $("ub_area")));
 };
 
 VIEWS.backup = async () => {
+	const sums = {};
 	view(`<div class="card"><h2>备份</h2>
-		<p class="sub">只读备份 bl2、fip、reserved、factory_info、art、config 分区。</p>
-		<div class="note warn"><b>art</b> 是本机的无线校准数据，<b>factory_info</b> 含 MAC 等出厂信息，丢失后无法恢复，请务必妥善保存。</div>
-		<div class="row" style="margin-top:0"><button class="btn big pri" id="bk_all" disabled>备份全部分区</button><span class="sub" id="bk_all_s" style="margin:0"></span></div>
+		<p class="sub">只读备份底层分区；art 与 factory_info 含校准及 MAC 数据，请妥善保存。</p>
+		<div class="row" style="margin-top:0"><button class="btn big pri" id="bk_all" disabled>备份全部分区</button>
+		<button class="btn" id="bk_sums" disabled>下载 SHA256SUMS.txt</button>
+		<span class="sub" id="bk_all_s" style="margin:0"></span></div>
 		<div id="bk_list" style="margin-top:14px">正在读取分区表…</div></div>`);
 	try {
 		const info = await get("/backup/info", true);
@@ -398,26 +449,42 @@ VIEWS.backup = async () => {
 				<div class="hint mono" id="bk_h${i}"></div></td>
 				<td class="r">${human(p.size)}</td><td class="r"><button class="btn sm" data-i="${i}">下载</button>
 				<span class="sub" id="bk_s${i}"></span></td></tr>`).join("") + `</tbody></table>`;
-		const one = (i) => downloadPart(parts[i], mac, i);
+		const one = (i) => downloadPart(parts[i], mac, i, sums);
 		$("bk_list").querySelectorAll("button[data-i]").forEach((b) => { b.onclick = () => one(+b.dataset.i); });
 		$("bk_all").disabled = !parts.length;
+		$("bk_sums").onclick = () => {
+			const lines = parts.filter((p) => sums[p.name]).map((p) => `${sums[p.name].digest}  ${sums[p.name].file}\n`);
+			if (!lines.length) return;
+			const a = document.createElement("a");
+			a.href = URL.createObjectURL(new Blob(lines, { type: "text/plain" }));
+			a.download = `${mac}_SHA256SUMS.txt`;
+			document.body.appendChild(a); a.click(); a.remove();
+			setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+		};
 		$("bk_all").onclick = async () => {
+			S.busy = true;
 			$("bk_all").disabled = true;
 			let ok = 0;
-			for (let i = 0; i < parts.length; i++) {
-				$("bk_all_s").textContent = `正在备份 ${parts[i].name}（${i + 1}/${parts.length}）`;
-				if (await one(i)) ok++;
+			try {
+				for (let i = 0; i < parts.length; i++) {
+					$("bk_all_s").textContent = `正在备份 ${parts[i].name}（${i + 1}/${parts.length}）`;
+					if (await one(i)) ok++;
+				}
+				$("bk_all_s").textContent = ok === parts.length ? `✓ 已保存 ${ok} 个文件` : `完成 ${ok}/${parts.length}，失败项请单独重试`;
+			} finally {
+				S.busy = false;
+				$("bk_all").disabled = false;
 			}
-			$("bk_all_s").textContent = ok === parts.length ? `✓ 已保存 ${ok} 个文件` : `完成 ${ok}/${parts.length}，失败的请单独重试`;
-			$("bk_all").disabled = false;
 		};
 	} catch (e) {
 		$("bk_list").innerHTML = errorHtml("读取分区表失败：" + e.message, null);
 	}
 };
 
-async function downloadPart(p, mac, i) {
+async function downloadPart(p, mac, i, sums) {
 	const btn = document.querySelector(`button[data-i="${i}"]`), status = $("bk_s" + i);
+	const wasBusy = S.busy;
+	S.busy = true;
 	if (btn) btn.disabled = true;
 	try {
 		const fd = new FormData();
@@ -436,21 +503,25 @@ async function downloadPart(p, mac, i) {
 		if (got !== p.size) throw new Error("长度不对：" + got + " / " + p.size);
 		status.textContent = "计算 SHA-256…";
 		await new Promise((r2) => setTimeout(r2, 0));
-		const digest = sha256(data);
+		const digest = sha256(data), filename = `${mac}_${p.name}.bin`;
 		const a = document.createElement("a");
 		a.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
-		a.download = `${mac}_${p.name}.bin`;
+		a.download = filename;
 		document.body.appendChild(a); a.click(); a.remove();
 		setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 		$("bk_h" + i).textContent = "SHA-256 " + digest;
 		status.textContent = "✓ 已保存";
-		if (p.name === "art") flagSet(backupKey(), digest);
-		if (btn) btn.disabled = false;
+		if (sums) {
+			sums[p.name] = { file: filename, digest };
+			if ($("bk_sums")) $("bk_sums").disabled = false;
+		}
 		return true;
 	} catch (e) {
 		status.textContent = "失败：" + e.message;
-		if (btn) btn.disabled = false;
 		return false;
+	} finally {
+		S.busy = wasBusy;
+		if (btn) btn.disabled = false;
 	}
 }
 
@@ -460,37 +531,32 @@ VIEWS.system = () => {
 		<button class="btn big pri" id="b_boot">启动系统</button>
 		<button class="btn big" id="b_reboot">重启设备</button>
 		<button class="btn big" id="b_failsafe">重启并进入恢复模式</button></div>
-		<p class="sub" style="margin-top:12px">不接 TTL 也能进入恢复模式：上电时按住 Reset 或 Mesh 约 6 秒；
-		或者在 ImmortalWrt 中执行 <span class="mono">reboot-recovery</span>。</p></div>
+		<p class="sub" style="margin-top:12px">进恢复模式：上电按住 Reset/Mesh 至绿灯闪烁，或在系统中执行 <span class="mono">reboot-recovery</span>。</p></div>
+		<div class="card"><h2>UBI 卷</h2>
+		<div id="sys_ubi">${ubiVolumesHtml(S.health)}</div></div>
 		<div class="card"><h2>清除系统配置</h2>
-		<p class="sub">忘记 ImmortalWrt 密码或配置出错时使用：只删除并重建 <span class="mono">rootfs_data</span> 卷，
-		等同于在系统里恢复出厂设置。固件、U-Boot、MAC 和无线校准数据都不会改动。</p>
-		<div class="row" style="margin-top:0"><button class="btn dng" id="b_reset">清除系统配置</button><span class="sub" id="reset_txt" style="margin:0"></span></div></div>
-		<div class="card"><h3>关于</h3><div class="kv">
-		<div>版本</div><div class="mono">${esc(S.ver)}</div>
-		<div>设备</div><div>${esc((S.sys && S.sys.board && S.sys.board.model) || "WMA301 V2")}</div>
-		<div>上游</div><div><a href="https://github.com/Yuzhii0718/uboot-airoha-mediatek" target="_blank" rel="noopener">U-Boot 2026.10 · Yuzhii0718</a></div>
-		<div>移植</div><div><a href="https://github.com/pzcn/bl-mt798x-dhcpd/tree/feat/wma301-uboot-2026.10" target="_blank" rel="noopener">WMA301 2026.10</a></div>
-		<div>许可证</div><div>GPL-2.0</div></div></div>`);
-	$("b_boot").onclick = async () => { if (await confirmBox("启动系统", "仅当 UBI 内已有可启动的固件时才会成功。", "启动")) doBoot("boot"); };
-	$("b_reboot").onclick = async () => { if (await confirmBox("重启", "设备将重新启动。", "重启")) doBoot("reboot"); };
-	$("b_failsafe").onclick = async () => {
-		if (await confirmBox("重启并进入恢复模式", "设备重启后会直接回到本页面，下一次重启恢复正常启动。", "重启")) doBoot("failsafe");
-	};
+		<p class="sub">重建 <span class="mono">rootfs_data</span> 恢复出厂设置，不影响固件与底层分区。</p>
+		<div class="row" style="margin-top:0"><button class="btn dng" id="b_reset">清除系统配置</button><span class="sub" id="reset_txt" style="margin:0"></span></div></div>`);
+	$("b_boot").onclick = () => doBoot("boot");
+	$("b_reboot").onclick = () => doBoot("reboot");
+	$("b_failsafe").onclick = () => doBoot("failsafe");
 	$("b_reset").onclick = async () => {
 		if (!(await confirmBox("清除系统配置",
-			"ImmortalWrt 的所有设置（密码、网络、无线、已安装的软件包）都会被清除，下次启动时恢复默认。",
+			"将清空 ImmortalWrt 所有设置并恢复出厂状态。",
 			"清除", true, "RESET"))) return;
 		$("b_reset").disabled = true;
 		$("reset_txt").textContent = "正在清除…";
 		try {
 			await post("/wma301/reset-config", { confirm: "RESET" });
-			$("reset_txt").innerHTML = '<span class="chip ok">已清除</span> 启动系统后即为默认配置';
+			$("reset_txt").innerHTML = '<span class="chip ok">已清除</span>';
+			S.health = null;
+			refreshStatus();
 		} catch (e) {
 			$("reset_txt").textContent = "失败：" + e.message;
 		}
 		$("b_reset").disabled = false;
 	};
+	if (!S.health) refreshStatus();
 };
 
 boot();

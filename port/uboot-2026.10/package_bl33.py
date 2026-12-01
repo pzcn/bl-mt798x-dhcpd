@@ -101,6 +101,9 @@ def main():
         args.output.write_bytes(package)
         mode = "pack"
 
+    window = FIP_END - FIP_XZ_START
+    used_fip = len(parsed["xz"])
+    headroom = FIP_END - (FIP_XZ_START + used_fip)
     report = {
         "mode": mode,
         "format": "WMABL33 v1",
@@ -110,12 +113,15 @@ def main():
         "link_address": hex(LINK_ADDRESS),
         "xz_crc": "CRC32",
         "raw_size": len(parsed["raw"]),
-        "xz_size": len(parsed["xz"]),
+        "xz_size": used_fip,
         "package_size": len(package),
         "raw_sha256": digest(parsed["raw"]).hex(),
         "xz_sha256": digest(parsed["xz"]).hex(),
         "package_sha256": digest(package).hex(),
-        "fip_compressed_end": hex(FIP_XZ_START + len(parsed["xz"])),
+        "fip_compressed_end": hex(FIP_XZ_START + used_fip),
+        "fip_window_bytes": window,
+        "fip_headroom_bytes": headroom,
+        "fip_usage_pct": round(used_fip * 100.0 / window, 2),
         "fits_oem_fip_window": True,
         "status": "WMABL33 v1 package verified"
     }

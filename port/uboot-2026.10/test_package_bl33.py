@@ -1,7 +1,11 @@
 """Offline WMABL33 v1 format contract tests; never writes flash."""
 import importlib.util
+import json
 import lzma
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -67,6 +71,29 @@ class WMABL33Tests(unittest.TestCase):
         struct.pack_into("<Q", raw, 8, 0x42000000)
         with self.assertRaises(ValueError):
             P.encode(bytes(raw))
+
+    def test_audit_reports_fip_headroom(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            raw_path = d / "u-boot.bin"
+            out_path = d / "WMA301_BL33_UPDATE.bin"
+            audit_path = d / "audit.json"
+            raw_path.write_bytes(make_raw())
+            res = subprocess.run(
+                [sys.executable, str(SCRIPT), str(raw_path), str(out_path),
+                 "--audit", str(audit_path)],
+                check=True, capture_output=True, text=True,
+            )
+            report = json.loads(audit_path.read_text())
+            self.assertEqual(report["fip_window_bytes"], P.FIP_END - P.FIP_XZ_START)
+            self.assertEqual(
+                report["fip_headroom_bytes"],
+                P.FIP_END - (P.FIP_XZ_START + report["xz_size"]),
+            )
+            self.assertGreater(report["fip_headroom_bytes"], 0)
+            self.assertGreater(report["fip_usage_pct"], 0)
+            self.assertLess(report["fip_usage_pct"], 100)
+            self.assertIn("fip_headroom_bytes", res.stdout)
 
 
 if __name__ == "__main__":

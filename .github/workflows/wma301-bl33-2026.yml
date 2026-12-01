@@ -100,6 +100,7 @@ jobs:
           aarch64-linux-gnu-nm upstream/u-boot | grep -F "wma301_backup_register_handlers"
           aarch64-linux-gnu-nm upstream/u-boot | grep -F "wma301_tools_register_handlers"
           aarch64-linux-gnu-nm upstream/u-boot | grep -F "wma301_ubi_env_guard"
+          aarch64-linux-gnu-nm upstream/u-boot | grep -F "wma301_ubi_prune_legacy"
           grep -Fq 'CONFIG_AUTOBOOT_MENU_SHOW=y' upstream/.config
           grep -Fq 'CONFIG_MTK_FAILSAFE_VERIFY_WRITE=y' upstream/.config
           grep -Fq '# CONFIG_WEBUI_FAILSAFE_FLASH is not set' upstream/.config

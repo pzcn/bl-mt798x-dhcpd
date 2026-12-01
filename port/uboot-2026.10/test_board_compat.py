@@ -158,10 +158,40 @@ class LegacyBootTests(unittest.TestCase):
         self.assertIn('"/reboot-failsafe"', WEB)
         self.assertIn('doBoot("failsafe")', WEB)
 
+    def test_legacy_oem_vol0_cleanup(self):
+        tools_h = (ROOT / "wma301_tools.h").read_text()
+        self.assertIn('int wma301_ubi_prune_legacy(void);', tools_h)
+        self.assertIn('int wma301_ubi_prune_legacy(void)', TOOLS)
+        self.assertIn('ubi_find_volume("0")', TOOLS)
+        self.assertIn('vol->vol_id != 0', TOOLS)
+        self.assertIn('"ubi remove 0"', TOOLS)
+        self.assertLess(TOOLS.index('ubi_find_volume("0")'),
+                        TOOLS.index('"ubi remove 0"'))
+
+        validate_block = APPLY.split('int failsafe_validate_image(', 1)[1].split(
+            'int failsafe_write_image(', 1)[0]
+        write_block = APPLY.split('int failsafe_write_image(', 1)[1].split(
+            'int failsafe_verify_image(', 1)[0]
+        self.assertNotIn('wma301_ubi_prune_legacy', validate_block)
+        self.assertEqual(write_block.count('wma301_ubi_prune_legacy()'), 1)
+        self.assertIn('s.count("wma301_ubi_prune_legacy()") != 1', APPLY)
+
+        reset_block = TOOLS.split('wma301_reset_config_handler(', 1)[1]
+        self.assertLess(reset_block.index('wma301_ubi_prune_legacy()'),
+                        reset_block.index('ubi remove rootfs_data'))
+        for forbidden in ('ubi remove provisioning', 'ubi remove ubootenv',
+                          'ubi remove ubootenv2'):
+            self.assertNotIn(forbidden, TOOLS)
+
     def test_web_backup_and_cleanup(self):
         self.assertIn('function sha256(', WEB)
         self.assertIn('备份全部分区', WEB)
-        self.assertIn('flagSet(backupKey()', WEB)
+        self.assertIn('SHA256SUMS.txt', WEB)
+        self.assertIn('beforeunload', WEB)
+        self.assertIn('ubi.volumes', WEB)
+        self.assertIn('failsafe_error(', WRITER)
+        self.assertNotIn('localStorage', WEB)
+        self.assertNotIn('backupKey', WEB)
         self.assertIn('Yuzhii0718/uboot-airoha-mediatek</a>', WEB)
         self.assertNotIn('hanwckf', WEB)
         for gone in ('VIEWS.env', 'VIEWS.ubi', 'VIEWS.console', '/env/list', '/console/exec', '/ubi/remove'):

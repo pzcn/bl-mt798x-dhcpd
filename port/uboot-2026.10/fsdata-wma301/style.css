@@ -24,7 +24,6 @@ a { color: var(--acc); }
 .nav { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
 .nav a { padding: 9px 14px; text-decoration: none; color: var(--mut); border-bottom: 2px solid transparent; }
 .nav a.on { color: var(--acc); border-bottom-color: var(--acc); font-weight: 600; }
-.nav a.danger.on { color: var(--err); border-bottom-color: var(--err); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
 	padding: 20px 22px; margin-bottom: 16px; }
 .card h2 { margin: 0 0 6px; font-size: 18px; }
@@ -50,7 +49,6 @@ a { color: var(--acc); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn.pri { background: var(--acc); border-color: var(--acc); color: #fff; }
 .btn.big { font-size: 16px; font-weight: 600; padding: 12px 28px; }
-.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
 .btn.dng { background: var(--err); border-color: var(--err); color: #fff; }
 .btn.sm { padding: 4px 10px; font-size: 13px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
@@ -72,11 +70,8 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { color: var(--mut); font-weight: 500; font-size: 13px; }
 td.r, th.r { text-align: right; }
-input[type=text], input[type=password], textarea { width: 100%; background: var(--bg); color: var(--tx);
+input[type=text] { width: 100%; background: var(--bg); color: var(--tx);
 	border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit; }
-textarea { min-height: 70px; }
-.term { background: #0b0e12; color: #d7e0ea; border-radius: 10px; padding: 12px; height: 360px;
-	overflow: auto; white-space: pre-wrap; font: 12.5px/1.45 Consolas, "Cascadia Mono", Menlo, monospace; }
 .foot { color: var(--mut); font-size: 12px; text-align: center; padding: 20px 0 0; line-height: 1.9; }
 .foot a { color: var(--mut); }
 .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); display: none;
@@ -85,12 +80,6 @@ textarea { min-height: 70px; }
 .box { background: var(--card); border-radius: 14px; padding: 22px 24px; width: 92%; max-width: 540px;
 	max-height: 86vh; overflow: auto; border: 1px solid var(--line); }
 .box h3 { margin-top: 0; }
-.steps { display: flex; gap: 8px; margin: 4px 0 16px; }
-.steps span { flex: 1; text-align: center; padding: 6px; border-radius: 8px; background: var(--bg);
-	color: var(--mut); font-size: 13px; }
-.steps span.on { background: var(--acc-weak); color: var(--acc); font-weight: 600; }
-.steps span.done { color: var(--ok); }
-.hide { display: none !important; }
 @media (max-width: 640px) {
 	.kv { grid-template-columns: 1fr; }
 	.nav a { padding: 8px 10px; }

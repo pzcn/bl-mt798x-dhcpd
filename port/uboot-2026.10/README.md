@@ -125,7 +125,11 @@ GPT, arbitrary MTD/UBI) is rejected with `-EPERM` before any flash access.
   a configuration compatible with this board (`tplink,wma301-v2`). Before
   anything is removed, WMA301 checks that `ubootenv` and `ubootenv2`
   exist; otherwise the upload is refused, because the recreated
-  `rootfs_data` would take every free PEB. Upstream then drops
+  `rootfs_data` would take every free PEB. If the unused legacy OEM UBI
+  volume `"0"` (ID 0, ~19.6 MiB) is still present, U-Boot removes it
+  before recreating `fit` and `rootfs_data` so `rootfs_data` reclaims
+  the ~19.6 MiB, while `ubootenv`, `ubootenv2`, and `provisioning`
+  (ID 127) are preserved. Upstream then drops
   `rootfs_data`, recreates `fit` at the image size, writes it, recreates
   `rootfs_data` and reads the volume back. The environment switches
   `failsafe_validate`, `failsafe_strict_model` and `failsafe_verify` are
@@ -143,10 +147,10 @@ Initramfs RAM boot (`initramfs`) writes nothing.
 | `/wma301/health` | GET | Chip bad blocks, UBI good/bad/spare PEBs, erase counters, volumes |
 | `/wma301/fitinfo` | GET | FIT header of the installed `fit` volume (kernel, config, build time) |
 | `/wma301/fitcheck` | POST | Reads the whole `fit` volume and runs `fit_all_image_verify` |
-| `/wma301/reset-config` | POST `confirm=RESET` | Removes and recreates `rootfs_data` only (OpenWrt factory reset) |
+| `/wma301/reset-config` | POST `confirm=RESET` | Removes unused legacy OEM volume `"0"` (ID 0, if present) and recreates `rootfs_data` only (OpenWrt factory reset; preserves `ubootenv`, `ubootenv2`, and `provisioning`) |
 
 They never touch `bl2`, `fip`, `reserved`, `factory_info`, `art`, `config`,
-`fit` or the environment volumes. The environment editor, Web console and
+`fit`, `provisioning` or the environment volumes. The environment editor, Web console and
 generic UBI management pages remain disabled.
 
 ## WMABL33 v1, three-block limit and eligibility

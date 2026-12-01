@@ -7,10 +7,14 @@
  *   POST /wma301/fitcheck      read the whole "fit" volume, verify FIT hashes
  *   POST /wma301/reset-config  confirm=RESET: recreate "rootfs_data" only
  *
- * Plus wma301_ubi_env_guard(), called before every Web firmware write.
+ * Plus wma301_ubi_env_guard(), called before every Web firmware write,
+ * and wma301_ubi_prune_legacy(), which removes the unused legacy OEM UBI
+ * volume "0" (ID 0) during firmware flashing and reset-config without
+ * touching ubootenv, ubootenv2, or provisioning.
  *
  * Nothing here touches bl2, fip, reserved, factory_info, art or config.
- * The only write is removing/recreating the OpenWrt overlay volume.
+ * Aside from removing legacy volume "0", the only write is
+ * removing/recreating the OpenWrt overlay volume.
  */
 #include <command.h>
 #include <errno.h>
@@ -51,6 +55,23 @@ int wma301_ubi_env_guard(void)
 		return failsafe_error(-ENOSPC,
 			"WMA301: ubootenv/ubootenv2 missing; reboot once so "
 			"U-Boot recreates them before flashing firmware");
+	return 0;
+}
+
+int wma301_ubi_prune_legacy(void)
+{
+	struct ubi_volume *vol;
+
+	if (wma301_ubi_ready())
+		return failsafe_error(-EIO, "WMA301: cannot attach UBI");
+	vol = ubi_find_volume("0");
+	if (!vol || vol->vol_id != 0)
+		return 0;
+	printf("WMA301: removing legacy OEM UBI volume \"0\" (%llu bytes)\n",
+	       (unsigned long long)vol->reserved_pebs * vol->usable_leb_size);
+	if (run_command("ubi remove 0", 0))
+		return failsafe_error(-EIO,
+			"WMA301: cannot remove legacy OEM UBI volume 0");
 	return 0;
 }
 
@@ -349,6 +370,11 @@ static void wma301_reset_config_handler(enum httpd_uri_handler_status status,
 	ret = wma301_ubi_env_guard();
 	if (ret) {
 		failsafe_http_reply_text(response, 409, failsafe_error_msg());
+		return;
+	}
+	ret = wma301_ubi_prune_legacy();
+	if (ret) {
+		failsafe_http_reply_text(response, 500, failsafe_error_msg());
 		return;
 	}
 	if (ubi_find_volume("rootfs_data") &&
