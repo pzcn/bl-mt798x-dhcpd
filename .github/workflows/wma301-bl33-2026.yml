@@ -26,7 +26,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Yuzhii0718/uboot-airoha-mediatek
-          ref: 628fe8da3a8084f1f43839abb1a5d0470521a2c7
+          ref: 315b47af0646903bf907974c710b4bf8d8d47c1b
           path: upstream
           persist-credentials: false
       - name: Update APT package index

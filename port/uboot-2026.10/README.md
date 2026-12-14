@@ -2,7 +2,7 @@
 
 **U-Boot for the TP-Link WMA301 V2 on the OEM BL2/BL31: Web firmware flashing, BL33 self-update, read-only backups and a single boot menu.**
 
-This overlay pins [Yuzhii0718/uboot-airoha-mediatek](https://github.com/Yuzhii0718/uboot-airoha-mediatek) at `628fe8da3a8084f1f43839abb1a5d0470521a2c7` (2026.10). The stable `wma301` / 2025.07 branch remains unchanged.
+This overlay pins [Yuzhii0718/uboot-airoha-mediatek](https://github.com/Yuzhii0718/uboot-airoha-mediatek) at `315b47af0646903bf907974c710b4bf8d8d47c1b` (2026.10). The stable `wma301` / 2025.07 branch remains unchanged.
 
 ## OEM flash layout, identical to 2025
 
@@ -196,7 +196,7 @@ package format, then uploads the BL33 update artifact.
 ```sh
 git clone -b feat/wma301-uboot-2026.10 https://github.com/pzcn/bl-mt798x-dhcpd.git wma301
 git clone https://github.com/Yuzhii0718/uboot-airoha-mediatek.git upstream
-git -C upstream checkout 628fe8da3a8084f1f43839abb1a5d0470521a2c7
+git -C upstream checkout 315b47af0646903bf907974c710b4bf8d8d47c1b
 python3 wma301/port/uboot-2026.10/apply.py upstream
 npm ci --prefix upstream/failsafe/embedded
 make -C upstream mt7981_tplink_wma301v2_defconfig

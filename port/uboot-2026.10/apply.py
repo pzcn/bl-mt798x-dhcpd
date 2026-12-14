@@ -179,7 +179,7 @@ def install(tree):
         '}\n'
         '#endif\n\n')
     core = patch_once(core,
-        '\thttpd_register_uri_handler(inst, "/style.css", &style_handler, NULL);\n',
+        '\thttpd_register_uri_handler(inst, "/style.css", &css_handler, NULL);\n',
         '#if IS_ENABLED(CONFIG_WEBUI_FAILSAFE_UI_WMA301)\n'
         '\thttpd_register_uri_handler(inst, "/favicon.svg",\n'
         '\t\t\t\t   &wma301_favicon_handler, NULL);\n'
