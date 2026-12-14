@@ -1,14 +1,14 @@
 /*
  * WMA301 recovery Web UI (single page) for the U-Boot failsafe httpd of
  * Yuzhii0718/uboot-airoha-mediatek (2026.10). APIs used:
- *   /version /sysinfo /upload /result /last-error /reboot /reboot-failsafe /boot
- *   /backup/info /backup/main
+ *   /version /sysinfo /sysinfo/nand /logs/poll /upload /result /last-error
+ *   /reboot /reboot-failsafe /boot /backup/info /backup/main
  *   /wma301/health /wma301/fitinfo /wma301/fitcheck /wma301/reset-config
  *   /wma301/fw-policy
  */
 "use strict";
 
-const S = { ver: "", sys: null, health: null, fit: null, allowOtherFw: false, route: "", busy: false };
+const S = { ver: "", sys: null, nand: null, health: null, fit: null, allowOtherFw: false, route: "", busy: false };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -152,6 +152,7 @@ function errorHtml(title, info) {
 async function boot() {
 	try { S.ver = (await get("/version")).trim(); } catch (e) { S.ver = ""; }
 	try { S.sys = await get("/sysinfo", true); } catch (e) { S.sys = null; }
+	try { S.nand = await get("/sysinfo/nand", true); } catch (e) { S.nand = null; }
 	try { const p = await get("/wma301/fw-policy", true); S.allowOtherFw = !!(p && p.allow_other_fw); } catch (e) { S.allowOtherFw = false; }
 	const model = S.sys && S.sys.board && S.sys.board.model;
 	$("top_model").textContent = model || "U-Boot Web Recovery";
@@ -345,13 +346,23 @@ function fitSummary(f) {
 	return `${esc((kernel && kernel.description) || f.config || f.description || "FIT")}
 		<div class="hint">${esc(f.config || "")}${f.config ? " · " : ""}编译于 ${esc(fmtTime(f.timestamp))} · ${human(f.volume_bytes || 0)}</div>`;
 }
+function nandChipText(n) {
+	const nd = n && n.nand;
+	if (!nd || !nd.present) return "";
+	const master = (nd.parts || []).find((p) => p.master);
+	const sz = master && master.size ? (master.size / 1048576).toFixed(0) + " MiB" : "";
+	return [nd.model, sz].filter(Boolean).join(" · ");
+}
 function healthSummary(h) {
-	if (!h) return "正在读取…";
-	if (!h.ubi) return `<span class="chip err">UBI 未挂载</span>`;
+	const chip = nandChipText(S.nand);
+	const chipHtml = chip ? `<div class="hint mono">${esc(chip)}</div>` : "";
+	if (!h) return "正在读取…" + chipHtml;
+	if (!h.ubi) return `<span class="chip err">UBI 未挂载</span>` + chipHtml;
 	const u = h.ubi;
 	const spare = u.spare_pebs > 2 ? "ok" : u.spare_pebs > 0 ? "warn" : "err";
-	return `<span class="chip ${spare}">备用块 ${u.spare_pebs}</span> 坏块 ${h.chip_bad_blocks >= 0 ? h.chip_bad_blocks : "?"}
-		<div class="hint">最大擦写 ${u.max_ec} · 平均 ${u.mean_ec}${u.corr_pebs ? " · 待修复 " + u.corr_pebs : ""}</div>`;
+	return `<span class="chip ${spare}">备用块 ${u.spare_pebs}</span> 坏块 ${h.chip_bad_blocks >= 0 ? h.chip_bad_blocks : "?"}` +
+		chipHtml +
+		`<div class="hint">最大擦写 ${u.max_ec} · 平均 ${u.mean_ec}${u.corr_pebs ? " · 待修复 " + u.corr_pebs : ""}</div>`;
 }
 function rootfsSummary(h) {
 	if (!h) return "正在读取…";
@@ -547,12 +558,73 @@ async function downloadPart(p, mac, i, sums) {
 	}
 }
 
+async function fetchAllLogs() {
+	let all = [], before = 0;
+	for (let step = 0; step < 4; step++) {
+		const fields = before ? { limit: "24", before: String(before) } : { limit: "24" };
+		const r = await post("/logs/poll", fields, true);
+		const list = (r && r.entries) || [];
+		if (!list.length) break;
+		all = list.concat(all);
+		if (!r.has_older || list[0].seq <= 1) break;
+		before = list[0].seq;
+	}
+	return all;
+}
+async function exportDiag() {
+	const btn = $("b_diag"), txt = $("diag_txt");
+	btn.disabled = true;
+	txt.textContent = "正在收集…";
+	try {
+		const mac = (macText() || "wma301").replace(/:/g, "");
+		let logs = [], logErr = "";
+		try { logs = await fetchAllLogs(); } catch (e) { logErr = e.message; }
+		try { S.health = await get("/wma301/health", true); } catch (e) { /* keep cached */ }
+		try { S.fit = await get("/wma301/fitinfo", true); } catch (e) { /* keep cached */ }
+		const lines = [
+			"WMA301 U-Boot 2026.10 Diagnostics",
+			"Version: " + (S.ver || "n/a"),
+			"MAC: " + (macText() || "n/a"),
+			"NAND: " + (nandChipText(S.nand) || "n/a"),
+			"AllowOtherFw: " + S.allowOtherFw,
+			"",
+			"=== /sysinfo ===",
+			JSON.stringify(S.sys, null, 2),
+			"",
+			"=== /sysinfo/nand ===",
+			JSON.stringify(S.nand, null, 2),
+			"",
+			"=== /wma301/health ===",
+			JSON.stringify(S.health, null, 2),
+			"",
+			"=== /wma301/fitinfo ===",
+			JSON.stringify(S.fit, null, 2),
+			"",
+			"=== /logs/poll ===",
+		];
+		if (logErr) lines.push("Error: " + logErr);
+		else if (!logs.length) lines.push("(empty)");
+		else for (const e of logs)
+			lines.push(`[${e.uptime_ms}ms] [${e.level}] ${e.component}/${e.event}: ${e.message}`);
+		const a = document.createElement("a");
+		a.href = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain" }));
+		a.download = `${mac}_diag.txt`;
+		document.body.appendChild(a); a.click(); a.remove();
+		setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+		txt.innerHTML = `<span class="chip ok">已导出</span> ${logs.length} 条日志`;
+	} catch (e) {
+		txt.textContent = "导出失败：" + e.message;
+	}
+	btn.disabled = false;
+}
+
 VIEWS.system = () => {
 	view(`<div class="card"><h2>系统操作</h2>
 		<div class="row" style="margin-top:0">
 		<button class="btn big pri" id="b_boot">启动系统</button>
 		<button class="btn big" id="b_reboot">重启设备</button>
 		<button class="btn big" id="b_failsafe">重启并进入恢复模式</button></div>
+		<div class="row"><button class="btn" id="b_diag">导出诊断日志</button><span class="sub" id="diag_txt" style="margin:0"></span></div>
 		<p class="sub" style="margin-top:12px">进恢复模式：上电按住 Reset/Mesh 至绿灯闪烁，或在系统中执行 <span class="mono">reboot-recovery</span>。</p></div>
 		<div class="card"><h2>刷写设置</h2>
 		<label class="toggle"><input type="checkbox" id="opt_other_fw"${S.allowOtherFw ? " checked" : ""}>
@@ -566,6 +638,7 @@ VIEWS.system = () => {
 	$("b_boot").onclick = () => doBoot("boot");
 	$("b_reboot").onclick = () => doBoot("reboot");
 	$("b_failsafe").onclick = () => doBoot("failsafe");
+	$("b_diag").onclick = exportDiag;
 	$("opt_other_fw").onchange = async (ev) => {
 		const cb = ev.target, want = cb.checked, txt = $("opt_other_txt");
 		cb.disabled = true;

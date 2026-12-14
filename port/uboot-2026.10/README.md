@@ -157,8 +157,11 @@ Initramfs RAM boot (`initramfs`) writes nothing.
 | `/wma301/fw-policy` | GET / POST `allow=0\|1` | Reads or sets the RAM-only toggle allowing other firmware types (skips FIT/model validation for the current session; resets to off on reboot) |
 
 They never touch `bl2`, `fip`, `reserved`, `factory_info`, `art`, `config`,
-`fit`, `provisioning` or the environment volumes. The environment editor, Web console and
-generic UBI management pages remain disabled.
+`fit`, `provisioning` or the environment volumes. The Web UI also displays
+SPI-NAND chip model/capacity from `/sysinfo/nand` and exports RAM-only
+session diagnostics via `/logs/poll` (`CONFIG_WEBUI_FAILSAFE_LOG=y`).
+`CONFIG_ZSTD=y` is enabled for ZSTD-compressed FIT kernels. The environment
+editor, Web console and generic UBI management pages remain disabled.
 
 ## WMABL33 v1, three-block limit and eligibility
 
