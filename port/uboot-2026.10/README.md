@@ -134,7 +134,13 @@ GPT, arbitrary MTD/UBI) is rejected with `-EPERM` before any flash access.
   `rootfs_data` and reads the volume back. The environment switches
   `failsafe_validate`, `failsafe_strict_model` and `failsafe_verify` are
   cleared at every boot (RAM only), so none of these checks can be
-  disabled from a saved environment.
+  disabled from a saved environment. For third-party `.bin`/`.itb` images
+  whose FIT header or board compatible differs from `tplink,wma301-v2`,
+  the Web UI System page provides a RAM-only **允许刷入其他类型固件**
+  toggle (`/wma301/fw-policy`) that bypasses FIT/model validation for the
+  current recovery session only (resets to off on reboot, still blocks
+  `WMABL33` uploads on the firmware route, keeps `ubootenv`/`ubootenv2`
+  protection, and retains NAND readback verification).
 - **`WMA301_BL33_UPDATE.bin`** (form field `fip`): the dedicated WMABL33
   updater below.
 
@@ -148,6 +154,7 @@ Initramfs RAM boot (`initramfs`) writes nothing.
 | `/wma301/fitinfo` | GET | FIT header of the installed `fit` volume (kernel, config, build time) |
 | `/wma301/fitcheck` | POST | Reads the whole `fit` volume and runs `fit_all_image_verify` |
 | `/wma301/reset-config` | POST `confirm=RESET` | Removes unused legacy OEM volume `"0"` (ID 0, if present) and recreates `rootfs_data` only (OpenWrt factory reset; preserves `ubootenv`, `ubootenv2`, and `provisioning`) |
+| `/wma301/fw-policy` | GET / POST `allow=0\|1` | Reads or sets the RAM-only toggle allowing other firmware types (skips FIT/model validation for the current session; resets to off on reboot) |
 
 They never touch `bl2`, `fip`, `reserved`, `factory_info`, `art`, `config`,
 `fit`, `provisioning` or the environment volumes. The environment editor, Web console and

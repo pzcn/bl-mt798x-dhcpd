@@ -6,6 +6,7 @@
  *   GET  /wma301/fitinfo       read-only header of the installed FIT
  *   POST /wma301/fitcheck      read the whole "fit" volume, verify FIT hashes
  *   POST /wma301/reset-config  confirm=RESET: recreate "rootfs_data" only
+ *   GET/POST /wma301/fw-policy RAM-only toggle to allow other firmware types
  *
  * Plus wma301_ubi_env_guard(), called before every Web firmware write,
  * and wma301_ubi_prune_legacy(), which removes the unused legacy OEM UBI
@@ -72,6 +73,24 @@ int wma301_ubi_prune_legacy(void)
 	if (run_command("ubi remove 0", 0))
 		return failsafe_error(-EIO,
 			"WMA301: cannot remove legacy OEM UBI volume 0");
+	return 0;
+}
+
+static int wma301_allow_other_fw;
+
+int wma301_allow_other_fw_enabled(void)
+{
+	return wma301_allow_other_fw;
+}
+
+int wma301_other_fw_validate(const void *data, size_t size)
+{
+	if (!data || size < 64)
+		return failsafe_error(-EINVAL,
+			"WMA301: firmware image is empty or too small");
+	if (!memcmp(data, "WMABL33", 8))
+		return failsafe_error(-EINVAL,
+			"WMA301: WMABL33 package must be uploaded on the U-Boot update page");
 	return 0;
 }
 
@@ -392,6 +411,47 @@ static void wma301_reset_config_handler(enum httpd_uri_handler_status status,
 	failsafe_http_reply_text(response, 200, "success");
 }
 
+/* -------------------------------------------------------- fw-policy -- */
+
+static void wma301_fw_policy_handler(enum httpd_uri_handler_status status,
+				     struct httpd_request *request,
+				     struct httpd_response *response)
+{
+	struct httpd_form_value *allow;
+	char *buf;
+
+	if (status == HTTP_CB_CLOSED) {
+		free(response->session_data);
+		return;
+	}
+	if (status != HTTP_CB_NEW)
+		return;
+	if (request->method == HTTP_POST) {
+		allow = httpd_request_find_value(request, "allow");
+		if (!allow || !allow->data ||
+		    (strcmp(allow->data, "0") && strcmp(allow->data, "1"))) {
+			failsafe_http_reply_text(response, 400,
+						 "allow=0 or 1 required");
+			return;
+		}
+		wma301_allow_other_fw = (allow->data[0] == '1');
+		printf("WMA301: allow_other_fw=%d (RAM only)\n",
+		       wma301_allow_other_fw);
+	} else if (request->method != HTTP_GET) {
+		failsafe_http_reply_text(response, 405, "GET or POST required");
+		return;
+	}
+
+	buf = malloc(64);
+	if (!buf) {
+		failsafe_http_reply_text(response, 500, "out of memory");
+		return;
+	}
+	buf_appendf(buf, 64, 0, "{\"allow_other_fw\":%s}",
+		    wma301_allow_other_fw ? "true" : "false");
+	wma301_reply_json(response, buf);
+}
+
 void wma301_tools_register_handlers(struct httpd_instance *inst)
 {
 	httpd_register_uri_handler(inst, "/wma301/health",
@@ -402,4 +462,6 @@ void wma301_tools_register_handlers(struct httpd_instance *inst)
 				   &wma301_fitcheck_handler, NULL);
 	httpd_register_uri_handler(inst, "/wma301/reset-config",
 				   &wma301_reset_config_handler, NULL);
+	httpd_register_uri_handler(inst, "/wma301/fw-policy",
+				   &wma301_fw_policy_handler, NULL);
 }

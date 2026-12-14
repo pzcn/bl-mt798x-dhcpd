@@ -151,7 +151,8 @@ class LegacyBootTests(unittest.TestCase):
         self.assertIn('写入期间请勿断电', WEB)
 
     def test_tools_are_read_only_except_overlay_reset(self):
-        for route in ('/wma301/health', '/wma301/fitinfo', '/wma301/fitcheck', '/wma301/reset-config'):
+        for route in ('/wma301/health', '/wma301/fitinfo', '/wma301/fitcheck',
+                      '/wma301/reset-config', '/wma301/fw-policy'):
             self.assertIn(f'"{route}"', TOOLS)
             self.assertIn(route, WEB)
         self.assertIn('strcmp(confirm->data, "RESET")', TOOLS)
@@ -159,6 +160,23 @@ class LegacyBootTests(unittest.TestCase):
         for forbidden in ('mtd_write(', 'mtd_erase(', 'ubi remove fit', 'env_save(', 'saveenv'):
             self.assertNotIn(forbidden, TOOLS)
         self.assertIn('fit_all_image_verify(fit)', TOOLS)
+
+    def test_allow_other_fw_policy_toggle(self):
+        tools_h = (ROOT / "wma301_tools.h").read_text()
+        self.assertIn('int wma301_allow_other_fw_enabled(void);', tools_h)
+        self.assertIn('int wma301_other_fw_validate(const void *data, size_t size);', tools_h)
+        self.assertIn('static int wma301_allow_other_fw;', TOOLS)
+        self.assertIn('memcmp(data, "WMABL33", 8)', TOOLS)
+
+        validate_block = APPLY.split('int failsafe_validate_image(', 1)[1].split(
+            'int failsafe_write_image(', 1)[0]
+        write_block = APPLY.split('int failsafe_write_image(', 1)[1].split(
+            'int failsafe_verify_image(', 1)[0]
+        self.assertEqual(validate_block.count('wma301_allow_other_fw_enabled()'), 1)
+        self.assertEqual(validate_block.count('wma301_other_fw_validate(data, size)'), 1)
+        self.assertNotIn('wma301_allow_other_fw_enabled', write_block)
+        self.assertIn('allow_other_fw', WEB)
+        self.assertIn('允许刷入其他类型固件', WEB)
 
     def test_reboot_to_failsafe_allowed(self):
         self.assertNotIn('WMA301_PREVIEW_DISABLE_PERSISTENT_FAILSAFE_REBOOT', APPLY)

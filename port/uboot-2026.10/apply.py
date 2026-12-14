@@ -42,6 +42,8 @@ def install(tree):
         "\t\tint wma301_ret = wma301_ubi_env_guard();\n"
         "\t\tif (wma301_ret)\n"
         "\t\t\treturn wma301_ret;\n"
+        "\t\tif (wma301_allow_other_fw_enabled())\n"
+        "\t\t\treturn wma301_other_fw_validate(data, size);\n"
         "\t} else if (fw != FW_TYPE_INITRD) {\n"
         "\t\treturn failsafe_error(-EPERM, \"WMA301: only firmware, initramfs or WMABL33 uploads\");\n"
         "\t}\n"
@@ -283,6 +285,9 @@ def verify(tree):
         raise RuntimeError("Firmware writes must check ubootenv/ubootenv2 first")
     if s.count("wma301_ubi_prune_legacy()") != 1:
         raise RuntimeError("Legacy OEM volume 0 cleanup must run only on firmware write")
+    if (s.count("wma301_allow_other_fw_enabled()") != 1 or
+            s.count("wma301_other_fw_validate(data, size)") != 1):
+        raise RuntimeError("Other-firmware toggle must gate only firmware validation")
     ui = tree / "failsafe/embedded/fsdata-wma301"
     if not (ui / "main.js").is_file() or not (ui / "favicon.svg").is_file():
         raise RuntimeError("WMA301 V4 UI files not installed")
@@ -320,10 +325,12 @@ def verify(tree):
         raise RuntimeError("WMA301 health/fitcheck/reset-config routes not registered")
     tools = (tree / "board/mediatek/common/wma301_tools.c").read_text()
     for marker in ('"/wma301/health"', '"/wma301/fitinfo"', '"/wma301/fitcheck"',
-                   '"/wma301/reset-config"', 'strcmp(confirm->data, "RESET")',
+                   '"/wma301/reset-config"', '"/wma301/fw-policy"',
+                   'strcmp(confirm->data, "RESET")',
                    'ubi_find_volume("ubootenv")', 'ubi_find_volume("ubootenv2")',
                    'wma301_ubi_prune_legacy', 'ubi_find_volume("0")',
                    'vol->vol_id != 0', '"ubi remove 0"',
+                   'wma301_allow_other_fw_enabled', 'wma301_other_fw_validate',
                    'fit_all_image_verify(fit)'):
         if marker not in tools:
             raise RuntimeError("WMA301 tools module incomplete: " + marker)

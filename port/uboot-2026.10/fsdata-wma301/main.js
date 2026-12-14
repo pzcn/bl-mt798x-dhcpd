@@ -4,10 +4,11 @@
  *   /version /sysinfo /upload /result /last-error /reboot /reboot-failsafe /boot
  *   /backup/info /backup/main
  *   /wma301/health /wma301/fitinfo /wma301/fitcheck /wma301/reset-config
+ *   /wma301/fw-policy
  */
 "use strict";
 
-const S = { ver: "", sys: null, health: null, fit: null, route: "", busy: false };
+const S = { ver: "", sys: null, health: null, fit: null, allowOtherFw: false, route: "", busy: false };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -151,6 +152,7 @@ function errorHtml(title, info) {
 async function boot() {
 	try { S.ver = (await get("/version")).trim(); } catch (e) { S.ver = ""; }
 	try { S.sys = await get("/sysinfo", true); } catch (e) { S.sys = null; }
+	try { const p = await get("/wma301/fw-policy", true); S.allowOtherFw = !!(p && p.allow_other_fw); } catch (e) { S.allowOtherFw = false; }
 	const model = S.sys && S.sys.board && S.sys.board.model;
 	$("top_model").textContent = model || "U-Boot Web Recovery";
 	$("top_ver").textContent = (S.ver.match(/U-Boot \S+/) || ["U-Boot"])[0];
@@ -191,7 +193,7 @@ function view(html) { $("view").innerHTML = html; }
 function sniff(buf) {
 	const b = new Uint8Array(buf);
 	const s = (o, n) => String.fromCharCode.apply(null, b.slice(o, o + n));
-	if (b[0] === 0xd0 && b[1] === 0x0d && b[2] === 0xfe && b[3] === 0xed) return "FIT 镜像（.itb）";
+	if (b[0] === 0xd0 && b[1] === 0x0d && b[2] === 0xfe && b[3] === 0xed) return "FIT 镜像";
 	if (s(257, 5) === "ustar") return "sysupgrade 包（tar）";
 	if (s(0, 7) === "WMABL33" && b[7] === 0) return "WMA301 BL33 更新包";
 	if (b[0] === 0xfd && s(1, 4) === "7zXZ") return "xz 压缩数据";
@@ -244,8 +246,13 @@ async function precheck(file, kind, area) {
 		const err = checkWmabl33Header(new Uint8Array(await file.slice(0, 128).arrayBuffer()), file.size);
 		if (err) return bad("BL33 更新包无效", err);
 	}
-	if (kind === "firmware" && type !== "FIT 镜像（.itb）")
-		return bad("这不是 sysupgrade.itb", (type ? "这是 " + type + "。" : "") + "请选择 *-squashfs-sysupgrade.itb");
+	if (kind === "firmware") {
+		if (type === "WMA301 BL33 更新包")
+			return bad("这是 U-Boot 更新包", "请切换到「U-Boot 更新」页面上传 WMA301_BL33_UPDATE.bin");
+		if (!S.allowOtherFw && type !== "FIT 镜像")
+			return bad("不支持该固件格式", (type ? "这是 " + type + "。" : "") +
+				"默认仅支持 FIT 镜像；如需刷入集客等其他类型固件，请先在「系统 → 刷写设置」中开启。");
+	}
 	runUpload(kind, file, area);
 }
 
@@ -369,6 +376,17 @@ function ubiVolumesHtml(h) {
 			`</td><td class="r">${human(v.size)}</td></tr>`).join("") + `</tbody></table>`;
 }
 
+function otherFwBannerHtml() {
+	return S.allowOtherFw
+		? `<div class="note warn">已开启「允许刷入其他类型固件」（跳过机型与格式校验，仅本次有效）。<button class="btn sm" id="b_close_other" style="margin-left:8px">关闭</button></div>`
+		: "";
+}
+async function setAllowOtherFw(on) {
+	const r = await post("/wma301/fw-policy", { allow: on ? "1" : "0" }, true);
+	S.allowOtherFw = !!(r && r.allow_other_fw);
+	return S.allowOtherFw;
+}
+
 VIEWS.firmware = () => {
 	view(`<div class="grid">
 		<div class="stat"><div class="k">U-Boot</div><div class="v">${esc((S.ver.match(/U-Boot \S+/) || ["2026.10"])[0])}</div></div>
@@ -380,11 +398,15 @@ VIEWS.firmware = () => {
 		<div id="st_fit">${fitSummary(S.fit)}</div>
 		<div class="row"><button class="btn" id="b_check">完整性检查</button><span class="sub" id="chk_txt" style="margin:0"></span></div></div>
 		<div class="card"><h2>刷入固件</h2>
-		<p class="sub">刷写 <span class="mono">*-squashfs-sysupgrade.itb</span>（会清空系统配置）。</p>
+		<p class="sub">刷写 <span class="mono">.itb</span> / <span class="mono">.bin</span> 固件（会清空系统配置）。</p>
 		<div id="st_leg">${legacyNoticeHtml(S.health)}</div>
-		<div id="fw_area">${dropZone("fw", ".itb", "仅支持 *-sysupgrade.itb")}</div></div>`);
+		<div id="st_other">${otherFwBannerHtml()}</div>
+		<div id="fw_area">${dropZone("fw", ".itb,.bin", "支持 .itb / .bin 固件")}</div></div>`);
 	bindDrop("fw", (f) => precheck(f, "firmware", $("fw_area")));
 	$("b_check").onclick = fitCheck;
+	if ($("b_close_other")) $("b_close_other").onclick = async () => {
+		try { await setAllowOtherFw(false); if ($("st_other")) $("st_other").innerHTML = ""; } catch (e) { /* ignore */ }
+	};
 	refreshStatus();
 };
 
@@ -532,6 +554,10 @@ VIEWS.system = () => {
 		<button class="btn big" id="b_reboot">重启设备</button>
 		<button class="btn big" id="b_failsafe">重启并进入恢复模式</button></div>
 		<p class="sub" style="margin-top:12px">进恢复模式：上电按住 Reset/Mesh 至绿灯闪烁，或在系统中执行 <span class="mono">reboot-recovery</span>。</p></div>
+		<div class="card"><h2>刷写设置</h2>
+		<label class="toggle"><input type="checkbox" id="opt_other_fw"${S.allowOtherFw ? " checked" : ""}>
+		<span><b>允许刷入其他类型固件</b><span class="hint">跳过机型与格式校验（如集客等第三方 .bin/.itb 固件），仅本次恢复有效，重启后自动关闭。</span></span></label>
+		<div class="sub" id="opt_other_txt" style="margin:8px 0 0">${S.allowOtherFw ? '<span class="chip warn">已开启（仅本次有效）</span>' : ""}</div></div>
 		<div class="card"><h2>UBI 卷</h2>
 		<div id="sys_ubi">${ubiVolumesHtml(S.health)}</div></div>
 		<div class="card"><h2>清除系统配置</h2>
@@ -540,6 +566,20 @@ VIEWS.system = () => {
 	$("b_boot").onclick = () => doBoot("boot");
 	$("b_reboot").onclick = () => doBoot("reboot");
 	$("b_failsafe").onclick = () => doBoot("failsafe");
+	$("opt_other_fw").onchange = async (ev) => {
+		const cb = ev.target, want = cb.checked, txt = $("opt_other_txt");
+		cb.disabled = true;
+		try {
+			const on = await setAllowOtherFw(want);
+			cb.checked = on;
+			txt.innerHTML = on ? '<span class="chip warn">已开启（仅本次有效）</span>'
+				: '<span class="chip ok">已关闭（默认严格校验）</span>';
+		} catch (e) {
+			cb.checked = !want;
+			txt.textContent = "设置失败：" + e.message;
+		}
+		cb.disabled = false;
+	};
 	$("b_reset").onclick = async () => {
 		if (!(await confirmBox("清除系统配置",
 			"将清空 ImmortalWrt 所有设置并恢复出厂状态。",

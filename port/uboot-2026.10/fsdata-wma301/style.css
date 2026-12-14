@@ -72,6 +72,9 @@ th { color: var(--mut); font-weight: 500; font-size: 13px; }
 td.r, th.r { text-align: right; }
 input[type=text] { width: 100%; background: var(--bg); color: var(--tx);
 	border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: inherit; }
+.toggle { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.toggle input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--acc); flex-shrink: 0; }
+.toggle .hint { display: block; margin-top: 2px; }
 .foot { color: var(--mut); font-size: 12px; text-align: center; padding: 20px 0 0; line-height: 1.9; }
 .foot a { color: var(--mut); }
 .modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); display: none;
